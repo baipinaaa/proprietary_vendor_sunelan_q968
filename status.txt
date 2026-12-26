@@ -1,0 +1,33 @@
+run=51930739003 time=2026-12-26T10:13:12Z
+Filesystem                   Size  Used Avail Use% Mounted on
+/dev/root                    145G  139G  5.3G  97% /
+/dev/mapper/buildvg-buildlv   97G   52G   46G  54% /home/runner/work/los
+               total        used        free      shared  buff/cache   available
+Mem:           15983        1631        1528          51       13221       14352
+Swap:           2047          26        2021
+/dev/root                    145G  139G  5.3G  97% /
+/dev/mapper/buildvg-buildlv   97G   51G   46G  53% /home/runner/work/los
+10:12:27 avail_build=46468M avail_root= 5412M mem_avail=14555M out=361M
+10:12:42 avail_build=46183M avail_root= 5411M mem_avail=14419M out=M
+10:12:57 avail_build=46139M avail_root= 5411M mem_avail=14387M out=M
+--- build.log tail ---
+[ 84% 334/397] compile out/host/linux-x86/bin/go/soong-kernel/pkg/android/soong/kernel.a
+[ 84% 335/397] compile out/host/linux-x86/bin/go/soong-linkerconfig/test/android/soong/linkerconfig.a
+[ 84% 336/397] compile out/host/linux-x86/bin/go/soong-linkerconfig/test/test.a
+[ 84% 337/397] link out/host/linux-x86/bin/go/soong-linkerconfig/test/test
+[ 85% 338/397] test android/soong/linkerconfig
+[ 85% 339/397] compile out/host/linux-x86/bin/go/soong-linkerconfig/pkg/android/soong/linkerconfig.a
+[ 85% 340/397] compile out/host/linux-x86/bin/go/soong-filesystem/test/android/soong/filesystem.a
+[ 85% 341/397] compile out/host/linux-x86/bin/go/soong-filesystem/test/test.a
+[ 86% 342/397] link out/host/linux-x86/bin/go/soong-filesystem/test/test
+[ 86% 343/397] test android/soong/filesystem
+[ 86% 344/397] compile out/host/linux-x86/bin/go/soong-filesystem/pkg/android/soong/filesystem.a
+[ 86% 345/397] compile out/host/linux-x86/bin/go/soong-llvm/pkg/android/soong/external/llvm.a
+[ 87% 346/397] compile out/host/linux-x86/bin/go/soong-rust/test/android/soong/rust.a
+[ 87% 347/397] compile out/host/linux-x86/bin/go/soong-rust/test/test.a
+[ 87% 348/397] link out/host/linux-x86/bin/go/soong-rust/test/test
+[ 87% 349/397] test android/soong/cc
+[ 88% 350/397] compile out/host/linux-x86/bin/go/soong-rust/pkg/android/soong/rust.a
+[ 88% 351/397] compile out/host/linux-x86/bin/go/aidl-soong-rules/test/android/soong/aidl.a
+[ 88% 352/397] compile out/host/linux-x86/bin/go/aidl-soong-rules/test/test.a
+[ 88% 353/397] link out/host/linux-x86/bin/go/aidl-soong-rules/test/test
