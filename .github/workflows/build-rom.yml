@@ -94,8 +94,11 @@ jobs:
       - name: Redirect runner temp to build volume
         run: |
           mkdir -p /home/runner/work/los/.runner_temp
+          # Keep runner's per-job files (_github_workflow, file commands) visible
+          # after the bind mount replaces the original directory.
+          cp -a /home/runner/work/_temp/. /home/runner/work/los/.runner_temp/
           sudo mount --bind /home/runner/work/los/.runner_temp /home/runner/work/_temp
-          touch /home/runner/work/_temp/.mountcheck
+          test -f /home/runner/work/_temp/_github_workflow/event.json || true
           ls -ld /home/runner/work/_temp
           df -h / /home/runner/work/los
 
@@ -125,9 +128,8 @@ jobs:
           RUNNER_TEMP: /home/runner/work/los/.runner_temp
         with:
           path: /home/runner/work/los/.repo-cache
-          key: repo-los20-q968-${{ hashFiles('repo-config/.repo-local-manifests/q968.xml') }}-${{ github.run_id }}
+          key: repo-los20-q968-${{ hashFiles('repo-config/.repo-local-manifests/q968.xml') }}
           restore-keys: |
-            repo-los20-q968-${{ hashFiles('repo-config/.repo-local-manifests/q968.xml') }}-
             repo-los20-q968-
 
       - name: repo init + local manifest
@@ -142,9 +144,8 @@ jobs:
           test -f .repo/local_manifests/q968.xml
           if [ -d .repo-cache/project-objects ]; then
             echo "Reusing cached repo object subset"
-            mkdir -p .repo/project-objects .repo/projects
+            mkdir -p .repo/project-objects
             cp -al .repo-cache/project-objects/. .repo/project-objects/
-            cp -al .repo-cache/projects/. .repo/projects/
             du -sh .repo-cache
           fi
           df -h /home/runner/work/los
@@ -162,7 +163,7 @@ jobs:
         working-directory: /home/runner/work/los
         run: |
           rm -rf .repo-cache
-          mkdir -p .repo-cache/project-objects .repo-cache/projects
+          mkdir -p .repo-cache/project-objects
           python3 - <<'PY2'
           import os, subprocess
           repo = '/home/runner/work/los/.repo'
@@ -185,42 +186,20 @@ jobs:
                   dirs[:] = []
           entries.sort(reverse=True)
           limit = 6 * 1024 ** 3
-          chosen = set()
+          chosen = []
           total = 0
           for size, rel in entries:
               if size <= 0 or total + size > limit:
                   continue
-              chosen.add(rel)
+              chosen.append((size, rel))
               total += size
-          proj = os.path.join(repo, 'projects')
-          pairs = []
-          for root, dirs, files in os.walk(proj):
-              if not root.endswith('.git'):
-                  continue
-              altp = os.path.join(root, 'objects', 'info', 'alternates')
-              if not os.path.exists(altp):
-                  continue
-              for line in open(altp, errors='ignore'):
-                  line = line.strip()
-                  if not line:
-                      continue
-                  objects_dir = os.path.dirname(os.path.dirname(altp))
-                  resolved = os.path.normpath(os.path.join(objects_dir, line))
-                  if resolved.endswith('/objects'):
-                      resolved = resolved[:-len('/objects')]
-                  rel = os.path.relpath(resolved, po)
-                  if rel in chosen:
-                      pairs.append((root, rel))
-          for d, rel in pairs:
-              drel = os.path.relpath(d, proj)
-              dst = os.path.join(cache, 'projects', drel)
-              os.makedirs(os.path.dirname(dst), exist_ok=True)
-              subprocess.run(['cp', '-al', d, dst], check=True)
-          for rel in chosen:
+          for size, rel in chosen:
               dst = os.path.join(cache, 'project-objects', rel)
               os.makedirs(os.path.dirname(dst), exist_ok=True)
               subprocess.run(['cp', '-al', os.path.join(po, rel), dst], check=True)
-          print(f'staged {len(chosen)} objects, {len(pairs)} projects, {total / 1024**3:.2f} GiB')
+          print(f'staged {len(chosen)} project-object repos, {total / 1024**3:.2f} GiB')
+          for size, rel in chosen[:20]:
+              print(f'  {size / 1024**2:8.1f} MiB  {rel}')
           PY2
           du -sh .repo-cache
 
