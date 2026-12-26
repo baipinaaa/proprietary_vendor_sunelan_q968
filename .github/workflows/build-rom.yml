@@ -82,14 +82,24 @@ jobs:
       - name: Maximize build space
         uses: easimon/maximize-build-space@v10
         with:
-          root-reserve-mb: 8192
-          swap-size-mb: 4096
+          root-reserve-mb: 10240
+          swap-size-mb: 2048
           remove-dotnet: "true"
           remove-android: "true"
           remove-haskell: "true"
           remove-codeql: "true"
           remove-docker-images: "true"
           build-mount-path: /home/runner/work/los
+
+      - name: Redirect runner temp to build volume
+        run: |
+          rm -rf /home/runner/work/_temp
+          mkdir -p /home/runner/work/los/.runner_temp /home/runner/work/los/tmp
+          ln -s /home/runner/work/los/.runner_temp /home/runner/work/_temp
+          ls -ld /home/runner/work/_temp
+          echo "TMPDIR=/home/runner/work/los/tmp" >> "$GITHUB_ENV"
+          echo "TMP=/home/runner/work/los/tmp" >> "$GITHUB_ENV"
+          df -h / /home/runner/work/los
 
       - name: Restore ccache
         id: ccache
@@ -149,32 +159,34 @@ jobs:
         run: |
           rm -rf .repo-cache
           mkdir -p .repo-cache/project-objects .repo-cache/projects
-          python3 - <<'PY'
+          python3 - <<'PY2'
           import os, subprocess
           repo = '/home/runner/work/los/.repo'
           cache = '/home/runner/work/los/.repo-cache'
           po = os.path.join(repo, 'project-objects')
           entries = []
-          for n in os.listdir(po):
-              p = os.path.join(po, n)
-              if not os.path.isdir(p):
+          for root, dirs, files in os.walk(po):
+              if root == po:
                   continue
-              total = 0
-              for root, dirs, files in os.walk(p):
-                  for f in files:
-                      try:
-                          total += os.lstat(os.path.join(root, f)).st_size
-                      except OSError:
-                          pass
-              entries.append((total, n))
+              if root.endswith('.git'):
+                  total = 0
+                  for r, ds, fs in os.walk(root):
+                      for f in fs:
+                          try:
+                              total += os.lstat(os.path.join(r, f)).st_size
+                          except OSError:
+                              pass
+                  rel = os.path.relpath(root, po)
+                  entries.append((total, rel))
+                  dirs[:] = []
           entries.sort(reverse=True)
           limit = 6 * 1024 ** 3
           chosen = set()
           total = 0
-          for size, n in entries:
+          for size, rel in entries:
               if size <= 0 or total + size > limit:
                   continue
-              chosen.add(n)
+              chosen.add(rel)
               total += size
           proj = os.path.join(repo, 'projects')
           pairs = []
@@ -185,19 +197,27 @@ jobs:
               if not os.path.exists(altp):
                   continue
               for line in open(altp, errors='ignore'):
-                  if '/project-objects/' in line:
-                      name = line.strip().split('/project-objects/', 1)[1].split('/objects', 1)[0]
-                      if name in chosen:
-                          pairs.append((root, name))
-          for d, n in pairs:
-              rel = os.path.relpath(d, proj)
-              dst = os.path.join(cache, 'projects', rel)
+                  line = line.strip()
+                  if not line:
+                      continue
+                  objects_dir = os.path.dirname(os.path.dirname(altp))
+                  resolved = os.path.normpath(os.path.join(objects_dir, line))
+                  if resolved.endswith('/objects'):
+                      resolved = resolved[:-len('/objects')]
+                  rel = os.path.relpath(resolved, po)
+                  if rel in chosen:
+                      pairs.append((root, rel))
+          for d, rel in pairs:
+              drel = os.path.relpath(d, proj)
+              dst = os.path.join(cache, 'projects', drel)
               os.makedirs(os.path.dirname(dst), exist_ok=True)
               subprocess.run(['cp', '-al', d, dst], check=True)
-          for n in chosen:
-              subprocess.run(['cp', '-al', os.path.join(po, n), os.path.join(cache, 'project-objects', n)], check=True)
+          for rel in chosen:
+              dst = os.path.join(cache, 'project-objects', rel)
+              os.makedirs(os.path.dirname(dst), exist_ok=True)
+              subprocess.run(['cp', '-al', os.path.join(po, rel), dst], check=True)
           print(f'staged {len(chosen)} objects, {len(pairs)} projects, {total / 1024**3:.2f} GiB')
-          PY
+          PY2
           du -sh .repo-cache
 
       - name: Save .repo cache
@@ -237,13 +257,47 @@ jobs:
           VARIANT: ${{ inputs.variant || 'userdebug' }}
         run: |
           set -o pipefail
+          export TMPDIR=/home/runner/work/los/tmp TMP=/home/runner/work/los/tmp
           ccache -M 3G
           export USE_CCACHE=1
           export ALLOW_MISSING_DEPENDENCIES=true
           source build/envsetup.sh
           lunch "lineage_q968-${VARIANT}"
-          df -h /home/runner/work/los
-          mka bacon -j"$(nproc)" 2>&1 | tee build.log
+          df -h / /home/runner/work/los > disk-monitor.log
+          ( i=0
+            while sleep 30; do
+              i=$((i+1))
+              bavail=$(df --output=avail -m /home/runner/work/los | tail -1)
+              ravail=$(df --output=avail -m / | tail -1)
+              if [ $((i % 10)) -eq 1 ]; then
+                outmb=$(du -sm out 2>/dev/null | cut -f1)
+              else
+                outmb=""
+              fi
+              echo "$(date -u +%H:%M:%S) avail_build=${bavail}M avail_root=${ravail}M out=${outmb}M" >> disk-monitor.log
+              if [ "$bavail" -lt 4096 ] || [ "$ravail" -lt 200 ]; then
+                echo "$(date -u +%H:%M:%S) LOW DISK: stopping build" >> disk-monitor.log
+                touch /home/runner/work/los/low-disk.flag
+                pkill -TERM -x ninja || true
+                sleep 10
+                pkill -KILL -x ninja || true
+                break
+              fi
+            done ) &
+          MON=$!
+          set +e
+          mka bacon -j"$(nproc)" > build.log 2>&1
+          rc=$?
+          kill "$MON" 2>/dev/null || true
+          wait "$MON" 2>/dev/null || true
+          echo "build exit code: $rc"
+          tail -n 60 build.log
+          tail -n 20 disk-monitor.log
+          if [ -f low-disk.flag ]; then
+            echo "Build aborted by low-disk guard"
+            exit 43
+          fi
+          exit "$rc"
 
       - name: Save ccache
         if: ${{ always() && steps.ccache.outputs.cache-hit != 'true' }}
@@ -282,6 +336,7 @@ jobs:
           name: build-logs-${{ github.run_id }}
           path: |
             /home/runner/work/los/build.log
+            /home/runner/work/los/disk-monitor.log
             /home/runner/work/los/out/verbose.log.gz
             /home/runner/work/los/out/error.log
           if-no-files-found: ignore
