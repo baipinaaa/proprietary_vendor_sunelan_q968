@@ -93,13 +93,17 @@ jobs:
 
       - name: Redirect runner temp to build volume
         run: |
-          rm -rf /home/runner/work/_temp
-          mkdir -p /home/runner/work/los/.runner_temp /home/runner/work/los/tmp
-          ln -s /home/runner/work/los/.runner_temp /home/runner/work/_temp
+          mkdir -p /home/runner/work/los/.runner_temp
+          sudo mount --bind /home/runner/work/los/.runner_temp /home/runner/work/_temp
+          touch /home/runner/work/_temp/.mountcheck
           ls -ld /home/runner/work/_temp
+          df -h / /home/runner/work/los
+
+      - name: Export tmp env
+        run: |
+          mkdir -p /home/runner/work/los/tmp
           echo "TMPDIR=/home/runner/work/los/tmp" >> "$GITHUB_ENV"
           echo "TMP=/home/runner/work/los/tmp" >> "$GITHUB_ENV"
-          df -h / /home/runner/work/los
 
       - name: Restore ccache
         id: ccache
