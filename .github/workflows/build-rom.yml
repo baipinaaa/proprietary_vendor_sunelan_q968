@@ -43,7 +43,7 @@ on:
       - ".repo-local-manifests/q968.xml"
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: los20-q968-rom
@@ -233,27 +233,37 @@ jobs:
           CCACHE_DIR: /home/runner/work/los/.ccache
           CCACHE_EXEC: /usr/bin/ccache
           VARIANT: ${{ inputs.variant || 'userdebug' }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -o pipefail
           export TMPDIR=/home/runner/work/los/tmp TMP=/home/runner/work/los/tmp
+          export _JAVA_OPTIONS="-Djava.io.tmpdir=/home/runner/work/los/tmp"
           ccache -M 3G
           export USE_CCACHE=1
           export ALLOW_MISSING_DEPENDENCIES=true
           source build/envsetup.sh
           lunch "lineage_q968-${VARIANT}"
           df -h / /home/runner/work/los > disk-monitor.log
+          rm -rf /home/runner/work/los/status-repo
+          mkdir -p /home/runner/work/los/status-repo
+          (
+            cd /home/runner/work/los/status-repo
+            git init -q
+            git remote add origin "https://github.com/${{ github.repository }}.git"
+          )
           ( i=0
             while sleep 15; do
               i=$((i+1))
               bavail=$(df --output=avail -m /home/runner/work/los | tail -1)
               ravail=$(df --output=avail -m / | tail -1)
+              memavail=$(awk '/MemAvailable/{print int($2/1024)}' /proc/meminfo)
               if [ $((i % 20)) -eq 1 ]; then
                 outmb=$(du -sm out 2>/dev/null | cut -f1)
               else
                 outmb=""
               fi
-              echo "$(date -u +%H:%M:%S) avail_build=${bavail}M avail_root=${ravail}M out=${outmb}M" >> disk-monitor.log
-              if [ "$bavail" -lt 8192 ] || [ "$ravail" -lt 256 ]; then
+              echo "$(date -u +%H:%M:%S) avail_build=${bavail}M avail_root=${ravail}M mem_avail=${memavail}M out=${outmb}M" >> disk-monitor.log
+              if [ "$bavail" -lt 6144 ] || [ "$ravail" -lt 1024 ]; then
                 echo "$(date -u +%H:%M:%S) LOW DISK: stopping build" >> disk-monitor.log
                 touch /home/runner/work/los/low-disk.flag
                 pkill -TERM -x ninja || true
@@ -263,15 +273,33 @@ jobs:
               fi
             done ) &
           MON=$!
+          ( while true; do
+              sleep 60
+              (
+                echo "run=${{ github.run_id }} time=$(date -u +%FT%TZ)"
+                df -h / /home/runner/work/los
+                free -m
+                tail -n 5 disk-monitor.log 2>/dev/null || true
+                echo "--- build.log tail ---"
+                tail -n 20 build.log 2>/dev/null || true
+              ) > /home/runner/work/los/status-repo/status.txt
+              cd /home/runner/work/los/status-repo
+              git add status.txt
+              git -c user.name=ci -c user.email=ci@local commit -q -m "status $(date -u +%H:%M:%S)" || true
+              git -c credential.helper= -c credential.helper='!f(){ echo username=x-access-token; echo password=$GH_TOKEN; }' \
+                push -q -f origin HEAD:refs/heads/ci-progress || true
+            done ) &
+          TEL=$!
           set +e
+          j=$(nproc); [ "$j" -gt 3 ] && j=3
           # Dexpreeopt and Java debug info are the biggest out/ consumers and
           # are not needed to produce a valid flashable ROM zip.
-          echo "build flags: WITH_DEXPREOPT=false PRODUCT_MINIMIZE_JAVA_DEBUG_INFO=true"
-          mka bacon -j"$(nproc)" \
+          echo "build flags: -j$j WITH_DEXPREOPT=false PRODUCT_MINIMIZE_JAVA_DEBUG_INFO=true"
+          mka bacon -j"$j" \
             WITH_DEXPREOPT=false \
             PRODUCT_MINIMIZE_JAVA_DEBUG_INFO=true > build.log 2>&1
           rc=$?
-          kill "$MON" 2>/dev/null || true
+          kill "$MON" "$TEL" 2>/dev/null || true
           wait "$MON" 2>/dev/null || true
           echo "build exit code: $rc"
           tail -n 60 build.log
