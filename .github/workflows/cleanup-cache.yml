@@ -1,0 +1,24 @@
+name: Cleanup superseded Actions cache
+
+on:
+  push:
+    paths:
+      - ".cache-cleanup"
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Delete old run-scoped repo cache entries
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api -X DELETE "repos/${{ github.repository }}/actions/caches/12772371377" || true
+          gh api -X DELETE "repos/${{ github.repository }}/actions/caches/12769930124" || true
+          echo "remaining caches:"
+          gh api "repos/${{ github.repository }}/actions/caches?per_page=30" \
+            --jq '.actions_caches[] | "\(.id) \(.key) \(.size_in_bytes)"'
