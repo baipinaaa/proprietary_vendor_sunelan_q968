@@ -83,6 +83,10 @@ jobs:
         uses: easimon/maximize-build-space@v10
         with:
           root-reserve-mb: 10240
+          # On this runner image /mnt shares the root filesystem, so the
+          # action's temp PV is carved out of what root-reserve left behind.
+          # temp-reserve-mb is therefore the real free space kept on /.
+          temp-reserve-mb: 2048
           swap-size-mb: 2048
           remove-dotnet: "true"
           remove-android: "true"
@@ -91,22 +95,12 @@ jobs:
           remove-docker-images: "true"
           build-mount-path: /home/runner/work/los
 
-      - name: Redirect runner temp to build volume
+      - name: Prepare build temp dirs
         run: |
-          mkdir -p /home/runner/work/los/.runner_temp
-          # Keep runner's per-job files (_github_workflow, file commands) visible
-          # after the bind mount replaces the original directory.
-          cp -a /home/runner/work/_temp/. /home/runner/work/los/.runner_temp/
-          sudo mount --bind /home/runner/work/los/.runner_temp /home/runner/work/_temp
-          test -f /home/runner/work/_temp/_github_workflow/event.json || true
-          ls -ld /home/runner/work/_temp
-          df -h / /home/runner/work/los
-
-      - name: Export tmp env
-        run: |
-          mkdir -p /home/runner/work/los/tmp
+          mkdir -p /home/runner/work/los/.runner_temp /home/runner/work/los/tmp
           echo "TMPDIR=/home/runner/work/los/tmp" >> "$GITHUB_ENV"
           echo "TMP=/home/runner/work/los/tmp" >> "$GITHUB_ENV"
+          df -h / /home/runner/work/los
 
       - name: Restore ccache
         id: ccache
@@ -232,6 +226,7 @@ jobs:
           ls -lh vendor/sunelan/q968/prebuilt/
 
       - name: Build ROM zip
+        id: build
         if: ${{ inputs.mode != 'sync' }}
         working-directory: /home/runner/work/los
         env:
@@ -248,17 +243,17 @@ jobs:
           lunch "lineage_q968-${VARIANT}"
           df -h / /home/runner/work/los > disk-monitor.log
           ( i=0
-            while sleep 30; do
+            while sleep 15; do
               i=$((i+1))
               bavail=$(df --output=avail -m /home/runner/work/los | tail -1)
               ravail=$(df --output=avail -m / | tail -1)
-              if [ $((i % 10)) -eq 1 ]; then
+              if [ $((i % 20)) -eq 1 ]; then
                 outmb=$(du -sm out 2>/dev/null | cut -f1)
               else
                 outmb=""
               fi
               echo "$(date -u +%H:%M:%S) avail_build=${bavail}M avail_root=${ravail}M out=${outmb}M" >> disk-monitor.log
-              if [ "$bavail" -lt 4096 ] || [ "$ravail" -lt 200 ]; then
+              if [ "$bavail" -lt 8192 ] || [ "$ravail" -lt 256 ]; then
                 echo "$(date -u +%H:%M:%S) LOW DISK: stopping build" >> disk-monitor.log
                 touch /home/runner/work/los/low-disk.flag
                 pkill -TERM -x ninja || true
@@ -269,7 +264,12 @@ jobs:
             done ) &
           MON=$!
           set +e
-          mka bacon -j"$(nproc)" > build.log 2>&1
+          # Dexpreeopt and Java debug info are the biggest out/ consumers and
+          # are not needed to produce a valid flashable ROM zip.
+          echo "build flags: WITH_DEXPREOPT=false PRODUCT_MINIMIZE_JAVA_DEBUG_INFO=true"
+          mka bacon -j"$(nproc)" \
+            WITH_DEXPREOPT=false \
+            PRODUCT_MINIMIZE_JAVA_DEBUG_INFO=true > build.log 2>&1
           rc=$?
           kill "$MON" 2>/dev/null || true
           wait "$MON" 2>/dev/null || true
@@ -277,13 +277,14 @@ jobs:
           tail -n 60 build.log
           tail -n 20 disk-monitor.log
           if [ -f low-disk.flag ]; then
+            echo "lowdisk=true" >> "$GITHUB_OUTPUT"
             echo "Build aborted by low-disk guard"
             exit 43
           fi
           exit "$rc"
 
       - name: Save ccache
-        if: ${{ always() && steps.ccache.outputs.cache-hit != 'true' }}
+        if: ${{ always() && steps.ccache.outputs.cache-hit != 'true' && steps.build.outputs.lowdisk != 'true' }}
         continue-on-error: true
         uses: actions/cache/save@v4
         env:
