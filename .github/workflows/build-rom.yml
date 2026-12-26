@@ -219,7 +219,7 @@ jobs:
           du -sh .repo 2>/dev/null || true
           # The build only needs the checked-out work tree, not repo's shared
           # git object store; dropping it frees room for out/.
-          rm -rf .repo/project-objects .repo/projects .repo-cache .runner_temp
+          rm -rf .repo/project-objects .repo/projects .repo-cache
           df -h /home/runner/work/los
 
       - name: Generate prebuilt vendor/odm images
