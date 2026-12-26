@@ -2,17 +2,26 @@ name: LineageOS 20 q968 ROM zip
 
 # Full ROM zip build for Sunelan Q968 (YQ5, Unisoc UMS9620) on GitHub Actions.
 #
-# This is adapted from the star2lte-los22 CI recipe:
+# Adapted from the star2lte-los22 CI recipe:
 #   repo init (LineageOS 20.0, shallow) -> local manifest (q968) -> repo sync
 #   -> generate prebuilt vendor.img/odm.img -> lunch + mka bacon -> upload ONLY
 #   the lineage-*.zip (no boot/recovery/vendor_boot image artifacts).
 #
+# Caching:
+#   * The .repo directory (shallow git objects + manifest metadata) is cached
+#     with restore-keys, so subsequent runs checkout the tree locally instead
+#     of downloading unchanged projects again; repo sync only fetches deltas.
+#   * ccache is cached separately so incremental builds reuse compiled objects.
+#   Note: GitHub's cache budget is 10 GB per repository; a large/dense .repo
+#   cache is best-effort (save failures are non-fatal and older entries are
+#   LRU-evicted).
+#
 # WARNING: a cold LineageOS 20 build is heavy. A GitHub-hosted runner has a
-# 6-hour job limit; the maximize-build-space step reclaims ~65-75 GB, and a
-# shallow sync keeps the tree smaller, but a cold build can still exceed 6 h.
-# The ccache step persists objects between runs (re-run to benefit). For
-# guaranteed completion use a self-hosted runner with >=250 GB disk, or the
-# Crave cloud workflow pattern from star2lte-los22 with a CRAVE_CONF secret.
+# 6-hour job limit; a shallow sync keeps the tree smaller, but a cold build can
+# still exceed 6 h or the runner's disk. Re-run to benefit from ccache.
+#
+# NOTE ON DISK: dependencies are installed BEFORE maximize-build-space so apt
+# has room on the root filesystem; root-reserve-mb leaves runtime headroom.
 
 on:
   workflow_dispatch:
@@ -44,19 +53,9 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 360
+    env:
+      LOS_TREE: /home/runner/work/los
     steps:
-      - name: Maximize build space
-        uses: easimon/maximize-build-space@v10
-        with:
-          root-reserve-mb: 4096
-          swap-size-mb: 8192
-          remove-dotnet: "true"
-          remove-android: "true"
-          remove-haskell: "true"
-          remove-codeql: "true"
-          remove-docker-images: "true"
-          build-mount-path: /home/runner/work/los
-
       - name: Checkout (local manifest lives here)
         uses: actions/checkout@v4
         with:
@@ -65,24 +64,50 @@ jobs:
       - name: Install build dependencies
         run: |
           sudo apt-get update
-          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y \
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
             bc bison build-essential ccache curl flex g++-multilib gcc-multilib \
             git git-lfs gnupg gperf imagemagick lib32readline-dev lib32z1-dev \
             libelf-dev liblz4-tool libsdl1.2-dev libssl-dev libxml2 \
             libxml2-utils lzop pngcrush rsync schedtool squashfs-tools xsltproc \
             zip zlib1g-dev python3 python-is-python3 openjdk-17-jdk-headless \
             erofs-utils
+          sudo apt-get clean
+          sudo rm -rf /var/lib/apt/lists/*
           mkdir -p ~/bin
           curl -sSfL https://storage.googleapis.com/git-repo-downloads/repo -o ~/bin/repo
           chmod a+x ~/bin/repo
           echo "$HOME/bin" >> "$GITHUB_PATH"
+          df -h /
+
+      - name: Maximize build space
+        uses: easimon/maximize-build-space@v10
+        with:
+          root-reserve-mb: 8192
+          swap-size-mb: 4096
+          remove-dotnet: "true"
+          remove-android: "true"
+          remove-haskell: "true"
+          remove-codeql: "true"
+          remove-docker-images: "true"
+          build-mount-path: /home/runner/work/los
 
       - name: Restore ccache
         uses: actions/cache@v4
         with:
           path: /home/runner/work/los/.ccache
           key: ccache-los20-q968-${{ github.run_id }}
-          restore-keys: ccache-los20-q968-
+          restore-keys: |
+            ccache-los20-q968-
+
+      - name: Restore .repo cache
+        id: repo-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: /home/runner/work/los/.repo
+          key: repo-los20-q968-${{ hashFiles('repo-config/.repo-local-manifests/q968.xml') }}-${{ github.run_id }}
+          restore-keys: |
+            repo-los20-q968-${{ hashFiles('repo-config/.repo-local-manifests/q968.xml') }}-
+            repo-los20-q968-
 
       - name: repo init + local manifest
         working-directory: /home/runner/work/los
@@ -94,14 +119,23 @@ jobs:
           mkdir -p .repo/local_manifests
           cp "$GITHUB_WORKSPACE/repo-config/.repo-local-manifests/q968.xml" .repo/local_manifests/q968.xml
           test -f .repo/local_manifests/q968.xml
+          df -h /home/runner/work/los
 
-      - name: repo sync (shallow)
+      - name: repo sync (shallow, incremental with repo cache)
         working-directory: /home/runner/work/los
         run: |
           repo sync -c --no-clone-bundle --no-tags --optimized-fetch \
             --prune --force-sync -j"$(nproc)" || \
           repo sync -c --no-clone-bundle --no-tags -j4
           df -h /home/runner/work/los
+
+      - name: Save .repo cache
+        if: ${{ steps.repo-cache.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: /home/runner/work/los/.repo
+          key: ${{ steps.repo-cache.outputs.cache-primary-key }}
 
       - name: Generate prebuilt vendor/odm images
         if: ${{ inputs.mode != 'sync' }}
@@ -126,6 +160,7 @@ jobs:
           export ALLOW_MISSING_DEPENDENCIES=true
           source build/envsetup.sh
           lunch "lineage_q968-${VARIANT}"
+          df -h /home/runner/work/los
           mka bacon -j"$(nproc)" 2>&1 | tee build.log
 
       - name: Collect zip only
