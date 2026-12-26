@@ -8,13 +8,13 @@ name: LineageOS 20 q968 ROM zip
 #   the lineage-*.zip (no boot/recovery/vendor_boot image artifacts).
 #
 # Caching:
-#   * The .repo directory (shallow git objects + manifest metadata) is cached
-#     with restore-keys, so subsequent runs checkout the tree locally instead
-#     of downloading unchanged projects again; repo sync only fetches deltas.
-#   * ccache is cached separately so incremental builds reuse compiled objects.
-#   Note: GitHub's cache budget is 10 GB per repository; a large/dense .repo
-#   cache is best-effort (save failures are non-fatal and older entries are
-#   LRU-evicted).
+#   * A subset (<= 6 GiB) of the largest .repo project-objects plus the matching
+#     .repo/projects metadata is staged into .repo-cache and cached with
+#     restore-keys; repo sync reuses those objects locally and only downloads
+#     the remaining projects. A full .repo is ~16 GiB, over GitHub's 10 GB
+#     per-cache/repository cache limit, hence the subset.
+#   * ccache (bounded to 3 GiB) is cached separately so incremental builds
+#     reuse compiled objects. Total cache footprint ~9 GiB < 10 GB limit.
 #
 # WARNING: a cold LineageOS 20 build is heavy. A GitHub-hosted runner has a
 # 6-hour job limit; a shallow sync keeps the tree smaller, but a cold build can
@@ -110,7 +110,7 @@ jobs:
         env:
           RUNNER_TEMP: /home/runner/work/los/.runner_temp
         with:
-          path: /home/runner/work/los/.repo
+          path: /home/runner/work/los/.repo-cache
           key: repo-los20-q968-${{ hashFiles('repo-config/.repo-local-manifests/q968.xml') }}-${{ github.run_id }}
           restore-keys: |
             repo-los20-q968-${{ hashFiles('repo-config/.repo-local-manifests/q968.xml') }}-
@@ -126,6 +126,13 @@ jobs:
           mkdir -p .repo/local_manifests
           cp "$GITHUB_WORKSPACE/repo-config/.repo-local-manifests/q968.xml" .repo/local_manifests/q968.xml
           test -f .repo/local_manifests/q968.xml
+          if [ -d .repo-cache/project-objects ]; then
+            echo "Reusing cached repo object subset"
+            mkdir -p .repo/project-objects .repo/projects
+            cp -al .repo-cache/project-objects/. .repo/project-objects/
+            cp -al .repo-cache/projects/. .repo/projects/
+            du -sh .repo-cache
+          fi
           df -h /home/runner/work/los
 
       - name: repo sync (shallow, incremental with repo cache)
@@ -136,6 +143,63 @@ jobs:
           repo sync -c --no-clone-bundle --no-tags -j4
           df -h /home/runner/work/los
 
+      - name: Stage .repo cache subset (<= 6 GiB)
+        if: ${{ steps.repo-cache.outputs.cache-hit != 'true' }}
+        working-directory: /home/runner/work/los
+        run: |
+          rm -rf .repo-cache
+          mkdir -p .repo-cache/project-objects .repo-cache/projects
+          python3 - <<'PY'
+          import os, subprocess
+          repo = '/home/runner/work/los/.repo'
+          cache = '/home/runner/work/los/.repo-cache'
+          po = os.path.join(repo, 'project-objects')
+          entries = []
+          for n in os.listdir(po):
+              p = os.path.join(po, n)
+              if not os.path.isdir(p):
+                  continue
+              total = 0
+              for root, dirs, files in os.walk(p):
+                  for f in files:
+                      try:
+                          total += os.lstat(os.path.join(root, f)).st_size
+                      except OSError:
+                          pass
+              entries.append((total, n))
+          entries.sort(reverse=True)
+          limit = 6 * 1024 ** 3
+          chosen = set()
+          total = 0
+          for size, n in entries:
+              if size <= 0 or total + size > limit:
+                  continue
+              chosen.add(n)
+              total += size
+          proj = os.path.join(repo, 'projects')
+          pairs = []
+          for root, dirs, files in os.walk(proj):
+              if not root.endswith('.git'):
+                  continue
+              altp = os.path.join(root, 'objects', 'info', 'alternates')
+              if not os.path.exists(altp):
+                  continue
+              for line in open(altp, errors='ignore'):
+                  if '/project-objects/' in line:
+                      name = line.strip().split('/project-objects/', 1)[1].split('/objects', 1)[0]
+                      if name in chosen:
+                          pairs.append((root, name))
+          for d, n in pairs:
+              rel = os.path.relpath(d, proj)
+              dst = os.path.join(cache, 'projects', rel)
+              os.makedirs(os.path.dirname(dst), exist_ok=True)
+              subprocess.run(['cp', '-al', d, dst], check=True)
+          for n in chosen:
+              subprocess.run(['cp', '-al', os.path.join(po, n), os.path.join(cache, 'project-objects', n)], check=True)
+          print(f'staged {len(chosen)} objects, {len(pairs)} projects, {total / 1024**3:.2f} GiB')
+          PY
+          du -sh .repo-cache
+
       - name: Save .repo cache
         if: ${{ steps.repo-cache.outputs.cache-hit != 'true' }}
         continue-on-error: true
@@ -143,7 +207,7 @@ jobs:
         env:
           RUNNER_TEMP: /home/runner/work/los/.runner_temp
         with:
-          path: /home/runner/work/los/.repo
+          path: /home/runner/work/los/.repo-cache
           key: ${{ steps.repo-cache.outputs.cache-primary-key }}
 
       - name: Reclaim repo git object space
@@ -152,7 +216,7 @@ jobs:
           du -sh .repo 2>/dev/null || true
           # The build only needs the checked-out work tree, not repo's shared
           # git object store; dropping it frees room for out/.
-          rm -rf .repo/project-objects .repo/projects
+          rm -rf .repo/project-objects .repo/projects .repo-cache .runner_temp
           df -h /home/runner/work/los
 
       - name: Generate prebuilt vendor/odm images
@@ -173,7 +237,7 @@ jobs:
           VARIANT: ${{ inputs.variant || 'userdebug' }}
         run: |
           set -o pipefail
-          ccache -M 4G
+          ccache -M 3G
           export USE_CCACHE=1
           export ALLOW_MISSING_DEPENDENCIES=true
           source build/envsetup.sh
