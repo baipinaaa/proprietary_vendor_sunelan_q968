@@ -47,7 +47,7 @@ permissions:
 
 concurrency:
   group: los20-q968-rom
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -286,7 +286,7 @@ jobs:
               cd /home/runner/work/los/status-repo
               git add status.txt
               git -c user.name=ci -c user.email=ci@local commit -q -m "status $(date -u +%H:%M:%S)" || true
-              git -c credential.helper= -c credential.helper='!f(){ echo username=x-access-token; echo password=$GH_TOKEN; }' \
+              git -c credential.helper= -c credential.helper='!f(){ echo username=x-access-token; echo password=$GH_TOKEN; }; f' \
                 push -q -f origin HEAD:refs/heads/ci-progress || true
             done ) &
           TEL=$!
