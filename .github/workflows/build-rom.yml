@@ -86,7 +86,7 @@ jobs:
           # On this runner image /mnt shares the root filesystem, so the
           # action's temp PV is carved out of what root-reserve left behind.
           # temp-reserve-mb is therefore the real free space kept on /.
-          temp-reserve-mb: 2048
+          temp-reserve-mb: 4096
           swap-size-mb: 2048
           remove-dotnet: "true"
           remove-android: "true"
@@ -98,9 +98,17 @@ jobs:
       - name: Prepare build temp dirs
         run: |
           mkdir -p /home/runner/work/los/.runner_temp /home/runner/work/los/tmp
+          # Runner/actions write temp files via /home/runner/work/_temp on root.
+          # Preserve its files (e.g. _github_workflow, _runner_file_commands),
+          # then bind-mount it onto the big build volume so actions/cache archives
+          # and tool temp files land on /home/runner/work/los instead of root.
+          sudo cp -a /home/runner/work/_temp/. /home/runner/work/los/.runner_temp/
+          sudo mount --bind /home/runner/work/los/.runner_temp /home/runner/work/_temp
+          test -e /home/runner/work/_temp/_github_workflow/event.json
           echo "TMPDIR=/home/runner/work/los/tmp" >> "$GITHUB_ENV"
           echo "TMP=/home/runner/work/los/tmp" >> "$GITHUB_ENV"
-          df -h / /home/runner/work/los
+          echo "RUNNER_TEMP=/home/runner/work/los/.runner_temp" >> "$GITHUB_ENV"
+          df -h / /home/runner/work/los /home/runner/work/_temp
 
       - name: Restore ccache
         id: ccache
