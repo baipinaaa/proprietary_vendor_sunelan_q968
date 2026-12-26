@@ -92,7 +92,12 @@ jobs:
           build-mount-path: /home/runner/work/los
 
       - name: Restore ccache
-        uses: actions/cache@v4
+        id: ccache
+        uses: actions/cache/restore@v4
+        env:
+          # maximize-build-space empties /, so keep the cache archive on the
+          # big volume mounted at /home/runner/work/los.
+          RUNNER_TEMP: /home/runner/work/los/.runner_temp
         with:
           path: /home/runner/work/los/.ccache
           key: ccache-los20-q968-${{ github.run_id }}
@@ -102,6 +107,8 @@ jobs:
       - name: Restore .repo cache
         id: repo-cache
         uses: actions/cache/restore@v4
+        env:
+          RUNNER_TEMP: /home/runner/work/los/.runner_temp
         with:
           path: /home/runner/work/los/.repo
           key: repo-los20-q968-${{ hashFiles('repo-config/.repo-local-manifests/q968.xml') }}-${{ github.run_id }}
@@ -133,6 +140,8 @@ jobs:
         if: ${{ steps.repo-cache.outputs.cache-hit != 'true' }}
         continue-on-error: true
         uses: actions/cache/save@v4
+        env:
+          RUNNER_TEMP: /home/runner/work/los/.runner_temp
         with:
           path: /home/runner/work/los/.repo
           key: ${{ steps.repo-cache.outputs.cache-primary-key }}
@@ -171,6 +180,16 @@ jobs:
           lunch "lineage_q968-${VARIANT}"
           df -h /home/runner/work/los
           mka bacon -j"$(nproc)" 2>&1 | tee build.log
+
+      - name: Save ccache
+        if: ${{ always() && steps.ccache.outputs.cache-hit != 'true' }}
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        env:
+          RUNNER_TEMP: /home/runner/work/los/.runner_temp
+        with:
+          path: /home/runner/work/los/.ccache
+          key: ${{ steps.ccache.outputs.cache-primary-key }}
 
       - name: Collect zip only
         if: ${{ inputs.mode != 'sync' }}

@@ -98,7 +98,6 @@
   <remove-project name="platform/prebuilts/vndk/v30" />
   <remove-project name="platform/prebuilts/vndk/v31" />
   <remove-project name="platform/sdk" />
-  <remove-project name="platform/test/app_compat/csuite" />
   <remove-project name="platform/test/cts-root" />
   <remove-project name="platform/test/framework" />
   <remove-project name="platform/test/mlts/benchmark" />
