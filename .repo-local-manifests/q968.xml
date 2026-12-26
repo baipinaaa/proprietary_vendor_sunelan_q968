@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<manifest>
+  <project name="baipinaaa/android_device_sunelan_q968"
+           path="device/sunelan/q968"
+           remote="github"
+           revision="lineage-20" />
+  <project name="baipinaaa/android_kernel_sunelan_q968"
+           path="kernel/sunelan/q968"
+           remote="github"
+           revision="main" />
+  <project name="baipinaaa/proprietary_vendor_sunelan_q968"
+           path="vendor/sunelan/q968"
+           remote="github"
+           revision="lineage-20" />
+</manifest>
